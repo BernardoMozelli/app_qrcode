@@ -1,0 +1,79 @@
+{
+  "app": {
+    "title": "Sistema de Identificação - Santa Lúzia",
+    "window_width": 1200,
+    "window_height": 900,
+    "version": "1.0.0"
+  },
+  "ldap": {
+    "enabled": true,
+    "server": "10.1.100.2",
+    "port": 636,
+    "user": "testesistemas@santaluzia.int",
+    "password": "pmsls1st3m@s@",
+    "base_dn": "dc=santaluzia,dc=int",
+    "protocol": "ldaps",
+    "tls_version": "TLSv1.2",
+    "verify_certificate": false
+  },
+  "security": {
+    "aes_password": "pm2sl0@",
+    "aes_algorithm": "AES-256-CBC"
+  },
+  "qrcode": {
+    "base_url": "https://www.santaluzia.mg.gov.br/info-carteirinha/",
+    "version": 1,
+    "error_correction": "L",
+    "box_size": 10,
+    "border": 4,
+    "save_directory": "qrcodes_salvos"
+  },
+  "colors": {
+    "background": "#f4f6f9",
+    "primary_blue": "#004b87",
+    "footer_blue": "#1B3D8F",
+    "orange_border": "#E8680A",
+    "borders": "#d2d6de",
+    "text_secondary": "#6c757d",
+    "text_light": "#999999",
+    "white": "#ffffff"
+  },
+  "layout": {
+    "max_width": 800,
+    "header_logo_width": 140,
+    "header_logo_height": 50,
+    "footer_logo_width": 24,
+    "footer_logo_height": 28,
+    "qrcode_display_width": 220,
+    "qrcode_display_height": 220
+  },
+  "text": {
+    "header_title": "Gerador de Identificação",
+    "header_subtitle": "Secretaria de Planejamento, Ciência, Tecnologia e Inovação",
+    "access_button": "ACESSO 2026",
+    "search_title": "Buscar Usuário",
+    "search_label": "Informe o nome de usuário do colaborador",
+    "search_hint": "Digite o usuário",
+    "search_button": "Buscar",
+    "result_title": "Resultado",
+    "result_name_label": "Nome Completo",
+    "result_id_label": "Matrícula",
+    "result_save_button": "Salvar Cópia",
+    "result_print_button": "Imprimir",
+    "footer_text": "Desenvolvido pela Secretaria de Planejamento, Ciência, Tecnologia e Inovação"
+  },
+  "messages": {
+    "error_empty_login": "Por favor, digite um login",
+    "error_user_not_found": "Usuário '{login}' não encontrado no Active Directory",
+    "error_account_disabled": "Conta desabilitada. Por favor, contate o departamento de TI.",
+    "error_ldap_connection": "Erro ao conectar com o servidor LDAP: {error}",
+    "error_encryption": "Erro ao criptografar: {error}",
+    "error_qrcode_generation": "Erro ao gerar QR Code: {error}",
+    "error_save_qrcode": "Erro ao salvar QR Code: {error}",
+    "error_print": "Erro ao imprimir: {error}",
+    "error_print_windows_only": "Impressão disponível apenas no Windows",
+    "error_unexpected": "Erro inesperado: {error}",
+    "success_save": "QR Code salvo em: {path}",
+    "success_print": "Enviado para impressão!"
+  }
+}

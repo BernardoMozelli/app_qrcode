@@ -1,0 +1,46 @@
+# Ambiente virtual
+venv/
+env/
+ENV/
+
+# Arquivo de configuração com credenciais
+.env
+.env.local
+.env.*.local
+
+# QR Codes salvos
+qrcodes_salvos/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Executável PyInstaller
+*.exe
+*.spec
