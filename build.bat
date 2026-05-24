@@ -1,49 +1,41 @@
 @echo off
-REM Script para empacotar o Sistema de QR Code como executável Windows
+REM build.bat — Gera o executável no Windows
+REM Uso: build.bat
 
 echo ========================================
-echo Sistema Gerador de QR Code - Build
-echo Prefeitura Municipal de Santa Luzia
+echo   Gerador de Identificação — Build
+echo   Prefeitura Municipal de Santa Luzia
 echo ========================================
 echo.
 
-REM Verificar se Python está instalado
-python --version >nul 2>&1
-if errorlevel 1 (
-    echo ERRO: Python não encontrado. Instale Python 3.8+
-    pause
-    exit /b 1
-)
+echo [1/4] Verificando dependencias...
+pip install pyinstaller --quiet
+pip install -r requirements.txt --quiet
+echo       OK
 
-REM Verificar se PyInstaller está instalado
-pip show pyinstaller >nul 2>&1
-if errorlevel 1 (
-    echo Instalando PyInstaller...
-    pip install pyinstaller
-)
+echo [2/4] Limpando builds anteriores...
+if exist build rmdir /s /q build
+if exist dist  rmdir /s /q dist
+echo       OK
 
-echo.
-echo Gerando executável...
-echo.
+echo [3/4] Gerando executavel...
+pyinstaller main.spec
+echo       OK
 
-REM Criar executável
-pyinstaller --onefile ^
-    --windowed ^
-    --add-data "assets:assets" ^
-    --icon=favicon.ico ^
-    --name "QRCode_SantaLuzia" ^
-    --distpath "./dist" ^
-    main.py
+echo [4/4] Copiando config e assets...
+set DIST=dist\GeradordIdentificacao
 
-if errorlevel 1 (
-    echo ERRO ao gerar executável
-    pause
-    exit /b 1
-)
+copy config.json "%DIST%\"
+
+mkdir "%DIST%\assets" 2>nul
+copy assets\logo.png    "%DIST%\assets\" 2>nul
+copy assets\favicon.ico "%DIST%\assets\" 2>nul
+
+mkdir "%DIST%\carteirinhas" 2>nul
 
 echo.
 echo ========================================
-echo Executável criado com sucesso!
-echo Localização: dist/QRCode_SantaLuzia.exe
+echo   Build concluido!
+echo   Executavel em: dist\GeradordIdentificacao\
 echo ========================================
 pause
