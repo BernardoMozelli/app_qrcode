@@ -1,0 +1,11 @@
+{
+  "_comentario_carteirinha": "Coordenadas usadas quando um template PNG está ativo (assets/template_carteirinha.png)",
+  "carteirinha": {
+    "foto":       { "x": 18,  "y": 155, "w": 210, "h": 380 },
+    "nome":       { "x": 250, "y": 183, "tamanho": 18, "negrito": true  },
+    "matricula":  { "x": 250, "y": 232, "tamanho": 16, "negrito": true  },
+    "secretaria": { "x": 250, "y": 272, "tamanho": 13, "negrito": false },
+    "data":       { "x": 250, "y": 308, "tamanho": 12, "negrito": false },
+    "qrcode":     { "x": 816, "y": 155, "w": 175,  "h": 175 }
+  }
+}

@@ -1,3 +1,290 @@
+"""
+Gerador de Credencial — Prefeitura de Santa Lúzia
+Suporte a Layout Dinâmico (Upload de PNG) ou Design Padrão via código.
+"""
+
+import io
+import os
+import base64
+import numpy as np
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont
+
+W, H = 1012, 638
+
+AZUL        = (  0,  75, 135)
+AZUL_CLARO  = (  0,  75, 135)
+LARANJA     = (232, 104,  10)
+BRANCO      = (255, 255, 255)
+CINZA_BG    = (245, 247, 250)
+CINZA_LINHA = (220, 225, 232)
+CINZA_LABEL = (150, 160, 175)
+PRETO_NOME  = ( 25,  30,  45)
+
+LOGO_PNG = Path(__file__).parent / "assets" / "logo.png"
+
+
+def _fnt(tam, bold=False):
+    for p in [
+        f"/usr/share/fonts/truetype/dejavu/DejaVuSans{'-Bold' if bold else ''}.ttf",
+        f"/usr/share/fonts/truetype/liberation/LiberationSans-{'Bold' if bold else 'Regular'}.ttf",
+    ]:
+        if os.path.exists(p):
+            return ImageFont.truetype(p, tam)
+    return ImageFont.load_default()
+
+
+def _centralizar(draw, texto, y, f, cor, x0=0, x1=W):
+    bb = draw.textbbox((0, 0), texto, font=f)
+    x = x0 + (x1 - x0 - (bb[2] - bb[0])) // 2
+    draw.text((x, y), texto, font=f, fill=cor)
+
+
+def _quebrar(draw, texto, f, max_w):
+    palavras = texto.split()
+    linhas, linha = [], ""
+    for p in palavras:
+        t = (linha + " " + p).strip()
+        if draw.textbbox((0, 0), t, font=f)[2] <= max_w:
+            linha = t
+        else:
+            if linha:
+                linhas.append(linha)
+            linha = p
+    if linha:
+        linhas.append(linha)
+    return linhas or [texto]
+
+
+def _carregar_logo(logo_path=None):
+    path = logo_path or LOGO_PNG
+    if not Path(str(path)).exists():
+        return None
+    try:
+        src = Image.open(str(path)).convert("RGBA")
+        if src.height > src.width * 0.7:
+            src = src.crop((0, 0, src.width, src.height // 2))
+        arr = np.array(src)
+        white = (arr[:, :, 0] > 235) & (arr[:, :, 1] > 235) & (arr[:, :, 2] > 235)
+        arr[white, 3] = 0
+        logo = Image.fromarray(arr)
+        mask = arr[:, :, 3] > 10
+        if mask.any():
+            ys, xs = np.where(mask)
+            logo = logo.crop((xs.min(), ys.min(), xs.max(), ys.max()))
+        return logo
+    except Exception:
+        return None
+
+
+def _redimensionar_foto(foto_path, fw, fh):
+    foto = Image.open(foto_path).convert("RGB")
+    w, h = foto.size
+    alvo = fw / fh
+    atual = w / h
+    if atual > alvo:
+        nw = int(h * alvo)
+        foto = foto.crop(((w - nw) // 2, 0, (w - nw) // 2 + nw, h))
+    else:
+        nh = int(w / alvo)
+        foto = foto.crop((0, (h - nh) // 2, w, (h - nh) // 2 + nh))
+    return foto.resize((fw, fh), Image.LANCZOS)
+
+
+def gerar_credencial(
+    nome: str,
+    matricula: str,
+    secretaria: str,
+    foto_path: str | None,
+    qrcode_img=None,
+    logo_path: str | None = None,
+    template_path: str | None = None,
+) -> Image.Image:
+    
+    usar_template = template_path and Path(template_path).exists()
+
+    if usar_template:
+        # Se o usuário enviou um template, carrega ele e redimensiona para garantir proporção
+        img = Image.open(template_path).convert("RGB")
+        img = img.resize((W, H), Image.LANCZOS)
+        draw = ImageDraw.Draw(img)
+    else:
+        # Fundo Branco Padrão
+        img  = Image.new("RGB", (W, H), BRANCO)
+        draw = ImageDraw.Draw(img)
+
+        # ── DESENHO DO FUNDO E ESTILO PADRÃO (Apenas se não houver template) ──
+        BARRA_TOP = 4
+        terco = W // 3
+        draw.rectangle([0,         0, terco,     BARRA_TOP], fill=AZUL)
+        draw.rectangle([terco,     0, terco * 2, BARRA_TOP], fill=(76, 175, 80))
+        draw.rectangle([terco * 2, 0, W,         BARRA_TOP], fill=LARANJA)
+
+        HEADER_H = 90
+        logo = _carregar_logo(logo_path)
+        if logo:
+            logo_h = 62
+            logo_w = int(logo.width * (logo_h / logo.height))
+            logo_r = logo.resize((logo_w, logo_h), Image.LANCZOS)
+            logo_y = BARRA_TOP + (HEADER_H - logo_h) // 2
+            img.paste(logo_r, (28, logo_y), logo_r)
+            sep_x = logo_w + 46
+        else:
+            sep_x = 46
+
+        draw.line([(sep_x, BARRA_TOP + 16), (sep_x, BARRA_TOP + HEADER_H - 10)], fill=CINZA_LINHA, width=1)
+        draw.text((sep_x + 14, BARRA_TOP + 18), "CARTEIRA DE IDENTIFICAÇÃO FUNCIONAL", font=_fnt(14, True), fill=AZUL)
+        draw.text((sep_x + 14, BARRA_TOP + 42), "Prefeitura Municipal de Santa Lúzia  ·  MG", font=_fnt(11), fill=CINZA_LABEL)
+        draw.text((sep_x + 14, BARRA_TOP + 60), "Gestão 2025 – 2028", font=_fnt(10), fill=CINZA_LABEL)
+
+        tam_badge = 10
+        badge_txt = secretaria
+        bb        = draw.textbbox((0, 0), badge_txt, font=_fnt(tam_badge, True))
+        bw        = bb[2] - bb[0] + 24
+        bh        = 26
+        while bw > W // 2 and tam_badge > 8:
+            tam_badge -= 1
+            bb  = draw.textbbox((0, 0), badge_txt, font=_fnt(tam_badge, True))
+            bw  = bb[2] - bb[0] + 24
+        bx = W - bw - 24 
+        by = BARRA_TOP + (HEADER_H - bh) // 2
+        draw.rounded_rectangle([bx, by, bx + bw, by + bh], radius=13, fill=AZUL)
+        draw.text((bx + 12, by + 5), badge_txt, font=_fnt(tam_badge, True), fill=BRANCO)
+
+        draw.rectangle([0, BARRA_TOP + HEADER_H, W, BARRA_TOP + HEADER_H + 1], fill=CINZA_LINHA)
+
+        BODY_Y   = BARRA_TOP + HEADER_H + 1
+        FOOTER_H = 58
+        FOOTER_Y = H - FOOTER_H
+
+        draw.rectangle([0, BODY_Y, W, FOOTER_Y], fill=CINZA_BG)
+
+        # Rodapé
+        draw.rectangle([0, FOOTER_Y, W, H], fill=AZUL)
+        BARRA_H = 4
+        terco   = W // 3
+        draw.rectangle([0,         FOOTER_Y, terco,     FOOTER_Y + BARRA_H], fill=AZUL)
+        draw.rectangle([terco,     FOOTER_Y, terco * 2, FOOTER_Y + BARRA_H], fill=(76, 175, 80))
+        draw.rectangle([terco * 2, FOOTER_Y, W,         FOOTER_Y + BARRA_H], fill=LARANJA)
+
+        linha1 = "Prefeitura Municipal de Santa Luzia - MG  |  www.santaluzia.mg.gov.br  |  Gerador de Identificação"
+        _centralizar(draw, linha1, FOOTER_Y + BARRA_H + 4, _fnt(10, False), BRANCO)
+
+        f_sec  = _fnt(11, True)
+        bb_sec = draw.textbbox((0, 0), secretaria, font=f_sec)
+        txt_w  = bb_sec[2] - bb_sec[0]
+        txt_h  = bb_sec[3] - bb_sec[1]
+        LOGO_H = 20
+        GAP    = 8
+        txt_y  = FOOTER_Y + BARRA_H + 20
+
+        logo_ico_path = Path(__file__).parent / "assets" / "favicon.ico"
+        if not logo_ico_path.exists():
+            logo_ico_path = Path(__file__).parent / "favicon.ico"
+
+        if logo_ico_path.exists():
+            try:
+                ico = Image.open(str(logo_ico_path)).convert("RGBA")
+                logo_w = int(ico.width * (LOGO_H / ico.height))
+                ico = ico.resize((logo_w, LOGO_H), Image.LANCZOS)
+                total_w = logo_w + GAP + txt_w
+                start_x = (W - total_w) // 2
+                logo_y2 = txt_y + (txt_h - LOGO_H) // 2
+                img_rgba2 = img.convert("RGBA")
+                img_rgba2.alpha_composite(ico, (start_x, logo_y2))
+                img = img_rgba2.convert("RGB")
+                draw = ImageDraw.Draw(img)
+                txt_x = start_x + logo_w + GAP
+            except Exception:
+                txt_x = (W - txt_w) // 2
+        else:
+            txt_x = (W - txt_w) // 2
+
+        draw.text((txt_x, txt_y), secretaria, font=f_sec, fill=BRANCO)
+
+
+    # ── ELEMENTOS DE SOBREPOSIÇÃO (Carimbados sempre: com ou sem template) ──
+    BODY_Y = 95 # Posição base equivalente à altura do header
+    
+    # ── Foto ──
+    FX, FY, FW, FH = 24, BODY_Y + 36, 220, 280
+    if foto_path and Path(foto_path).exists():
+        foto = _redimensionar_foto(foto_path, FW, FH)
+        draw.rounded_rectangle([FX, FY, FX + FW, FY + FH], radius=6, fill=CINZA_LINHA)
+        img.paste(foto, (FX, FY))
+        draw = ImageDraw.Draw(img)
+        draw.rounded_rectangle([FX, FY, FX + FW, FY + FH], radius=6, outline=CINZA_LINHA, width=1)
+    else:
+        draw.rounded_rectangle([FX, FY, FX + FW, FY + FH], radius=6, fill=(210, 218, 230))
+        s   = min(FW, FH) * 0.28
+        cx  = FX + FW // 2
+        cy  = FY + int(FH * 0.42)
+        hr  = int(s * 0.30)
+        hcy = cy - int(s * 0.20)
+        draw.ellipse([cx-hr, hcy-hr, cx+hr, hcy+hr], fill=(175, 190, 210))
+        nw  = int(s * 0.10)
+        ny1 = hcy + hr - 2
+        ny2 = hcy + hr + int(s * 0.12)
+        draw.rectangle([cx-nw, ny1, cx+nw, ny2], fill=(175, 190, 210))
+        bw  = int(s * 0.58)
+        draw.ellipse([cx-bw, ny2, cx+bw, ny2 + int(s * 0.72)], fill=(175, 190, 210))
+
+    # ── Dados ──
+    DX    = FX + FW + 40
+    MAX_W = W - DX - 330
+    dy    = BODY_Y + 36
+
+    def campo(label, valor, tam_valor, tam_label=12, negrito=True):
+        nonlocal dy
+        draw.text((DX, dy), label.upper(), font=_fnt(tam_label), fill=CINZA_LABEL)
+        dy += tam_label + 8
+        for linha in _quebrar(draw, valor, _fnt(tam_valor, negrito), MAX_W):
+            draw.text((DX, dy), linha, font=_fnt(tam_valor, negrito), fill=PRETO_NOME)
+            dy += tam_valor + 8
+
+    from datetime import datetime
+    LARGURA_LINHA = 390 
+
+    campo("Nome completo", nome, 30, 12, True)
+    draw.line([(DX, dy + 10), (DX + LARGURA_LINHA, dy + 10)], fill=CINZA_LINHA, width=1)
+    dy += 34
+
+    campo("Matrícula", matricula, 24, 12, True)
+    draw.line([(DX, dy + 10), (DX + LARGURA_LINHA, dy + 10)], fill=CINZA_LINHA, width=1)
+    dy += 34
+
+    campo("Secretaria", secretaria, 20, 12, True)
+    draw.line([(DX, dy + 10), (DX + LARGURA_LINHA, dy + 10)], fill=CINZA_LINHA, width=1)
+    dy += 34
+
+    data_emissao = datetime.now().strftime("%d/%m/%Y")
+    campo("Data de emissão", data_emissao, 16, 12, True)
+
+    # ── QR Code ──
+    if qrcode_img is not None:
+        QS = 280
+        QX = W - QS - 24
+        QY = BODY_Y + 36
+        draw.rounded_rectangle([QX - 8, QY - 8, QX + QS + 8, QY + QS + 8], radius=8, fill=BRANCO, outline=CINZA_LINHA, width=1)
+        img.paste(qrcode_img.convert("RGB").resize((QS, QS)), (QX, QY))
+        _centralizar(draw, "Escaneie para verificar", QY + QS + 20, _fnt(12), CINZA_LABEL, QX - 20, QX + QS + 20)
+
+    return img
+
+
+def credencial_para_base64(card: Image.Image) -> str:
+    buf = io.BytesIO()
+    card.save(buf, format="PNG", dpi=(300, 300))
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def salvar_credencial(card: Image.Image, login: str, diretorio: str = "credencials") -> str:
+    Path(diretorio).mkdir(exist_ok=True)
+    caminho = str(Path(diretorio) / f"credencial_{login}.png")
+    card.save(caminho, format="PNG", dpi=(300, 300))
+    return caminho
+
+
 import flet as ft
 import os
 import sys
@@ -8,6 +295,7 @@ import socket
 import threading
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
+import shutil
 from dotenv import load_dotenv
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad
@@ -16,7 +304,7 @@ from ldap3 import Server, Connection, ALL, Tls
 import ssl
 
 from config_loader import config
-from gerador_carteirinha import gerar_carteirinha, salvar_carteirinha
+from gerador_credencial import gerar_credencial, salvar_credencial
 
 load_dotenv()
 
@@ -32,14 +320,12 @@ AD_PROTOCOL  = config.get('ldap.protocol', 'ldaps')
 MODO_TESTE = config.get('app.modo_teste', False)
 
 # Usuários fictícios para teste offline
-# Usuários de teste — a chave é o login que será digitado no campo de busca
 USUARIOS_TESTE = {
     'bmozelli': {
         'login':      'bmozelli',
         'nome':       'Bernardo Mozelli de Medeiros',
         'matricula':  '270138',
         'email':      'bmozelli@santaluzia.mg.gov.br',
-        'cargo':      'Analista de Tecnologia da Informação',
         'secretaria': 'Secretaria Municipal de Planejamento, Ciência, Tecnologia e Inovação',
     },
     'bernardomedeiros': {
@@ -47,7 +333,6 @@ USUARIOS_TESTE = {
         'nome':       'Bernardo Mozelli de Medeiros',
         'matricula':  '270138',
         'email':      'bernardomedeiros@santaluzia.mg.gov.br',
-        'cargo':      'Analista de Tecnologia da Informação',
         'secretaria': 'Secretaria Municipal de Planejamento, Ciência, Tecnologia e Inovação',
     },
     'teste': {
@@ -55,13 +340,12 @@ USUARIOS_TESTE = {
         'nome':       'Usuário de Teste Silva',
         'matricula':  '000001',
         'email':      'teste@santaluzia.mg.gov.br',
-        'cargo':      'Servidor Público Municipal',
         'secretaria': 'Secretaria Municipal de Administração',
     },
 }
 
-AES_SECRET_PASSWORD     = config.get('security.aes_password', 'sua_senha_secreta_aqui_minimo_32_caracteres')
-BASE_URL                = config.get('qrcode.base_url', 'https://www.santaluzia.mg.gov.br/info-carteirinha/')
+AES_SECRET_PASSWORD     = config.get('security.aes_password', 'pm2sl0@')
+BASE_URL                = config.get('qrcode.base_url', 'https://www.santaluzia.mg.gov.br/info-credencial/')
 QRCODE_VERSION          = config.get('qrcode.version', 1)
 QRCODE_ERROR_CORRECTION = config.get('qrcode.error_correction', 'L')
 QRCODE_BOX_SIZE         = config.get('qrcode.box_size', 10)
@@ -94,13 +378,12 @@ TEXT_CONFIG = config.get_section('text')
 MESSAGES    = config.get_section('messages')
 
 QRCODES_DIR.mkdir(exist_ok=True)
-Path("carteirinhas").mkdir(exist_ok=True)
+Path("credencials").mkdir(exist_ok=True)
 
 SERVIDOR_PORT = config.get('app.servidor_port', 8765)
 
 
 def _get_ip_local():
-    """Retorna o IP local da máquina na rede."""
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("8.8.8.8", 80))
@@ -112,18 +395,16 @@ def _get_ip_local():
 
 
 class _Handler(SimpleHTTPRequestHandler):
-    """Serve arquivos da pasta carteirinhas silenciosamente."""
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory="carteirinhas", **kwargs)
+        super().__init__(*args, directory="credencials", **kwargs)
 
     def log_message(self, format, *args):
-        pass  # suprimir logs do servidor
+        pass
 
 
 _servidor_http = None
 
 def iniciar_servidor_http():
-    """Inicia servidor HTTP local em thread separada (singleton)."""
     global _servidor_http
     if _servidor_http:
         return
@@ -131,15 +412,14 @@ def iniciar_servidor_http():
         _servidor_http = HTTPServer(("0.0.0.0", SERVIDOR_PORT), _Handler)
         t = threading.Thread(target=_servidor_http.serve_forever, daemon=True)
         t.start()
-        print(f"Servidor carteirinha em http://{_get_ip_local()}:{SERVIDOR_PORT}/")
+        print(f"Servidor credencial em http://{_get_ip_local()}:{SERVIDOR_PORT}/")
     except Exception as e:
         print(f"Erro ao iniciar servidor: {e}")
 
 
-def url_carteirinha(login: str) -> str:
-    """Retorna a URL pública da carteirinha para o QR Code."""
+def url_credencial(login: str) -> str:
     ip = _get_ip_local()
-    return f"http://{ip}:{SERVIDOR_PORT}/carteirinha_{login}.png"
+    return f"http://{ip}:{SERVIDOR_PORT}/credencial_{login}.png"
 
 
 # ==================== CLASSES ====================
@@ -154,41 +434,50 @@ class LDAPManager:
             self.server = None
 
     def buscar_usuario(self, login):
-        # ── Modo de teste (sem AD) ────────────────────────────────
         if MODO_TESTE:
             login_lower = login.lower().strip()
             if login_lower in USUARIOS_TESTE:
                 return USUARIOS_TESTE[login_lower], None
-            # Gerar usuário genérico para qualquer login em modo teste
             return {
                 'login':      login,
                 'nome':       f'Usuário {login.title()} da Silva',
                 'matricula':  '123456',
                 'email':      f'{login}@santaluzia.mg.gov.br',
-                'cargo':      'Servidor Público Municipal',
-                'secretaria': 'Secretaria Municipal de Administração',
+                        'secretaria': 'Secretaria Municipal de Administração',
             }, None
 
-        # ── Busca real no AD ──────────────────────────────────────
         try:
             if not self.server:
                 return None, "Servidor LDAP não configurado"
             conn = Connection(self.server, user=AD_USER, password=AD_PASS, auto_bind=True)
             conn.search(AD_BASE_DN, f'(sAMAccountName={login})',
-                        attributes=['displayName', 'initials', 'userAccountControl', 'mail', 'department', 'title'])
+                        attributes=['displayName', 'initials', 'userAccountControl',
+                                    'mail', 'distinguishedName'])
             if not conn.entries:
                 return None, MESSAGES.get('error_user_not_found', 'Usuário não encontrado').format(login=login)
             u = conn.entries[0]
             uac = int(u.userAccountControl.value) if hasattr(u, 'userAccountControl') else 0
             if bool(uac & 2):
                 return None, MESSAGES.get('error_account_disabled', 'Conta desabilitada')
+
+            OU_RAIZ_DOMINIO = config.get('ldap.ou_raiz', 'SantaLuzia')
+            secretaria = "Prefeitura Municipal de Santa Lúzia"
+            if hasattr(u, 'distinguishedName') and u.distinguishedName.value:
+                dn = str(u.distinguishedName.value)
+                ous = [p.split('=', 1)[1] for p in dn.split(',') if p.strip().upper().startswith('OU=')]
+                ous_filtradas = [ou for ou in ous if ou.lower() != OU_RAIZ_DOMINIO.lower()]
+                if ous_filtradas:
+                    secretaria = ous_filtradas[-1]
+
+            matricula_raw = str(u.initials.value).strip() if hasattr(u, 'initials') and u.initials.value else ""
+            matricula = ''.join(c for c in matricula_raw if c.isalnum())
+
             result = {
                 'login':      login,
-                'nome':       str(u.displayName.value)  if hasattr(u, 'displayName')  else "Não informado",
-                'matricula':  str(u.initials.value)     if hasattr(u, 'initials')      else "Não informada",
-                'email':      str(u.mail.value)         if hasattr(u, 'mail')          else "",
-                'cargo':      str(u.title.value)        if hasattr(u, 'title')         else "Servidor Público",
-                'secretaria': str(u.department.value)   if hasattr(u, 'department')    else "Prefeitura Municipal",
+                'nome':       str(u.displayName.value).strip() if hasattr(u, 'displayName') else "Nao informado",
+                'matricula':  matricula if matricula else "0",
+                'email':      str(u.mail.value).strip() if hasattr(u, 'mail') else "",
+                'secretaria': secretaria,
             }
             conn.unbind()
             return result, None
@@ -198,13 +487,19 @@ class LDAPManager:
 
 class CriptografiaAES:
     @staticmethod
+    def _chave():
+        senha_bytes = AES_SECRET_PASSWORD.encode('utf-8')
+        return senha_bytes.ljust(32, b'\x00')[:32]
+
+    @staticmethod
     def criptografar(dados):
         try:
-            chave  = hashlib.sha256(AES_SECRET_PASSWORD.encode()).digest()
+            chave  = CriptografiaAES._chave()
             iv     = os.urandom(16)
             cipher = AES.new(chave, AES.MODE_CBC, iv)
             cript  = cipher.encrypt(pad(dados.encode('utf-8'), AES.block_size))
-            return base64.urlsafe_b64encode(iv + cript).decode('utf-8'), None
+            payload = base64.urlsafe_b64encode(iv + cript).decode('utf-8')
+            return payload, None
         except Exception as e:
             return None, f"Erro ao criptografar: {e}"
 
@@ -212,7 +507,6 @@ class CriptografiaAES:
 class GeradorQRCode:
     @staticmethod
     def _make(url):
-        """Gera QR Code PIL a partir de uma URL."""
         from PIL import Image as PILImage
         qr = qrcode.QRCode(
             version=QRCODE_VERSION,
@@ -232,7 +526,6 @@ class GeradorQRCode:
 
     @staticmethod
     def gerar(payload):
-        """QR Code com payload criptografado (fluxo antigo)."""
         try:
             url = BASE_URL + payload
             pil, b64 = GeradorQRCode._make(url)
@@ -242,7 +535,6 @@ class GeradorQRCode:
 
     @staticmethod
     def gerar_url(url):
-        """QR Code apontando diretamente para uma URL (novo fluxo)."""
         try:
             pil, b64 = GeradorQRCode._make(url)
             return pil, b64, None
@@ -342,18 +634,16 @@ def main(page: ft.Page):
     page.padding    = 0
 
     ldap_manager = LDAPManager()
-
-    # Inicia servidor HTTP local para servir carteirinhas via QR Code
     iniciar_servidor_http()
 
-    # Estado compartilhado
     _estado = {
         'usuario':    None,
         'qr_pil':     None,
         'foto_path':  None,
+        'template_path': None, # Novo estado para armazenar o fundo customizado
     }
 
-    # ── Header ────────────────────────────────────────────────────────────────
+    # ── Header ──
     logo = ft.Image(src="assets/logo.png", width=HEADER_LOGO_WIDTH,
                     height=HEADER_LOGO_HEIGHT, fit=ft.ImageFit.CONTAIN)
 
@@ -402,7 +692,6 @@ def main(page: ft.Page):
                                 spacing=0,
                                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                             ),
-                
                         ],
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -417,7 +706,6 @@ def main(page: ft.Page):
         shadow=ft.BoxShadow(blur_radius=6, spread_radius=0, color="rgba(0,0,0,0.06)"),
     )
 
-    # ── Snackbars ─────────────────────────────────────────────────────────────
     def mostrar_erro(msg):
         sb = ft.SnackBar(ft.Text(msg, color="white", size=12), bgcolor="#e63946")
         page.overlay.append(sb); sb.open = True; page.update()
@@ -426,48 +714,51 @@ def main(page: ft.Page):
         sb = ft.SnackBar(ft.Text(msg, color="white", size=12), bgcolor=COR_VERDE)
         page.overlay.append(sb); sb.open = True; page.update()
 
-    # ── Containers reativos ───────────────────────────────────────────────────
     card_dados_container      = ft.Container(visible=False)
-    card_foto_container       = ft.Container(visible=False)
-    card_carteirinha_container = ft.Container(visible=False)
+    card_personaliza_container= ft.Container(visible=False) # Renomeado para Personaliza
+    card_credencial_container = ft.Container(visible=False)
 
-    # ── ETAPA 3 — Gerar carteirinha e exibir QR Code para escaneamento ──────
-    def gerar_e_exibir_carteirinha(e=None):
-        usuario   = _estado['usuario']
-        foto_path = _estado['foto_path']
+    # ── ETAPA 3 — Gerar credencial ──
+    def gerar_e_exibir_credencial(e=None):
+        usuario       = _estado['usuario']
+        foto_path     = _estado['foto_path']
+        template_path = _estado['template_path']
 
         if not usuario:
             mostrar_erro("Busque um usuário primeiro.")
             return
 
         try:
-            # 1. Gerar carteirinha SEM QR Code interno
-            card_img = gerar_carteirinha(
-                nome=usuario['nome'],
-                matricula=usuario['matricula'],
-                cargo=usuario.get('cargo', 'Servidor Público'),
-                secretaria=usuario.get('secretaria', 'Prefeitura Municipal de Santa Lúzia'),
-                foto_path=foto_path,
-                qrcode_img=None,   # sem QR dentro da carteirinha
-                logo_path="assets/logo.png",
-            )
+            dados = f"{usuario['nome']}|{usuario['matricula']}"
+            payload, erro_c = CriptografiaAES.criptografar(dados)
+            if erro_c:
+                mostrar_erro(erro_c)
+                return
 
-            # 2. Salvar PNG — servidor HTTP já serve esse arquivo
-            caminho = salvar_carteirinha(card_img, usuario['login'])
-
-            # 3. QR Code aponta para a URL da carteirinha no servidor local
-            url = url_carteirinha(usuario['login'])
-            qr_pil, qr_b64, erro_q = GeradorQRCode.gerar_url(url)
+            qr_pil, qr_b64, erro_q = GeradorQRCode.gerar(payload)
             if erro_q:
                 mostrar_erro(erro_q)
                 return
 
-            # 4. Salvar QR Code em disco na pasta carteirinhas/
-            qr_path = str(Path("carteirinhas") / f"qr_{usuario['login']}.png")
+            url = BASE_URL + payload
+
+            # Passa o template_path (se existir) para a engine de desenho
+            card_img = gerar_credencial(
+                nome=usuario['nome'],
+                matricula=usuario['matricula'],
+                secretaria=usuario.get('secretaria', 'Prefeitura Municipal de Santa Lucia'),
+                foto_path=foto_path,
+                qrcode_img=qr_pil,
+                logo_path="assets/logo.png",
+                template_path=template_path
+            )
+
+            caminho = salvar_credencial(card_img, usuario['login'])
+            qr_path = str(Path("credencials") / f"qr_{usuario['login']}.png")
             try:
                 qr_pil.save(qr_path)
             except Exception as ex:
-                print(f"Aviso: não foi possível salvar QR Code: {ex}")
+                print(f"Aviso: nao foi possivel salvar QR Code: {ex}")
 
             def abrir_pasta(e):
                 import subprocess
@@ -475,156 +766,103 @@ def main(page: ft.Page):
 
             def imprimir(e):
                 import subprocess
-                # QR Code já salvo em disco no passo anterior
-                qr_path_imp = str(Path("carteirinhas") / f"qr_{usuario['login']}.png")
+                qr_path_imp = str(Path("credencials") / f"qr_{usuario['login']}.png")
                 if not Path(qr_path_imp).exists():
-                    mostrar_erro("QR Code não encontrado. Gere a carteirinha primeiro.")
+                    mostrar_erro("QR Code não encontrado. Gere a credencial primeiro.")
                     return
 
                 if sys.platform == 'win32':
                     import ctypes
                     try:
-                        ctypes.windll.shell32.ShellExecuteW(
-                            None, "printto", qr_path_imp, None, None, 0
-                        )
+                        ctypes.windll.shell32.ShellExecuteW(None, "printto", qr_path_imp, None, None, 0)
                     except Exception:
                         os.startfile(qr_path_imp, "print")
                     mostrar_sucesso("Diálogo de impressão aberto!")
                 else:
                     aberto = False
-                    for cmd in [
-                        ['gtklp', qr_path_imp],
-                        ['xdg-open', qr_path_imp],
-                        ['eog', qr_path_imp],
-                    ]:
+                    for cmd in [['gtklp', qr_path_imp], ['xdg-open', qr_path_imp], ['eog', qr_path_imp]]:
                         try:
                             subprocess.Popen(cmd, stderr=subprocess.DEVNULL)
                             aberto = True
-                            mostrar_sucesso("Arquivo aberto — use Arquivo → Imprimir para selecionar a impressora.")
+                            mostrar_sucesso("Arquivo aberto — use Arquivo → Imprimir.")
                             break
                         except FileNotFoundError:
                             continue
                     if not aberto:
-                        mostrar_erro("Nenhum visualizador encontrado. Abra manualmente: " + qr_path_imp)
+                        mostrar_erro("Abra manualmente: " + qr_path_imp)
 
-            card_carteirinha_container.content = ft.Column(
+            card_credencial_container.content = ft.Column(
                 controls=[
-                    # Título
                     ft.Container(
-                        content=_titulo_card(
-                            ft.icons.QR_CODE_2,
-                            "Carteirinha Gerada",
-                            "Escaneie o QR Code para visualizar",
-                        ),
+                        content=_titulo_card(ft.icons.QR_CODE_2, "Credencial Gerada", "Escaneie o QR Code para visualizar"),
                         padding=ft.padding.only(left=24, right=24, top=18, bottom=14),
                     ),
-                    ft.Divider(height=1, color=COR_BORDAS,
-                               leading_indent=24, trailing_indent=24),
+                    ft.Divider(height=1, color=COR_BORDAS, leading_indent=24, trailing_indent=24),
                     ft.Container(
-                        content=ft.Row(
+                        content=ft.Column(
                             controls=[
-                                # QR Code grande para escanear
-                                ft.Column(
+                                ft.Text(usuario['nome'], size=16, weight=ft.FontWeight.BOLD, color=COR_TEXTO_PRINCIPAL),
+                                ft.Text(f"Matrícula: {usuario['matricula']}", size=12, color=COR_TEXTO_SECUNDARIO),
+                                ft.Text(f"Arquivo: credencial_{usuario['login']}.png", size=10, color=COR_TEXTO_LEVE),
+                                ft.Container(height=16),
+                                ft.Row(
                                     controls=[
-                                        ft.Container(
-                                            content=ft.Image(
-                                                src_base64=qr_b64,
-                                                width=220,
-                                                height=220,
-                                                fit=ft.ImageFit.CONTAIN,
-                                            ),
-                                            border=ft.Border(
-                                                left=ft.BorderSide(1, COR_BORDAS),
-                                                right=ft.BorderSide(1, COR_BORDAS),
-                                                top=ft.BorderSide(1, COR_BORDAS),
-                                                bottom=ft.BorderSide(1, COR_BORDAS),
-                                            ),
-                                            border_radius=8,
-                                            padding=8,
-                                            bgcolor="white",
-                                        ),
-                                        ft.Container(height=8),
-                                        ft.Text(
-                                            "Aponte a câmera para o qr code",
-                                            size=11, color=COR_TEXTO_LEVE,
-                                            text_align=ft.TextAlign.CENTER,
-                                        ),
-                                    ],
-                                    spacing=0,
-                                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                                ),
-                                ft.Container(width=30),
-                                # Dados resumidos + ações
-                                ft.Column(
-                                    controls=[
-                                        ft.Text("CARTEIRINHA GERADA COM SUCESSO",
-                                                size=10, weight=ft.FontWeight.BOLD,
-                                                color=COR_VERDE),
-                                        ft.Container(height=12),
-                                        ft.Text(usuario['nome'],
-                                                size=16, weight=ft.FontWeight.BOLD,
-                                                color=COR_TEXTO_PRINCIPAL),
-                                        ft.Text(usuario.get('cargo', ''),
-                                                size=12, color=COR_TEXTO_SECUNDARIO),
-                                        ft.Text(f"Matrícula: {usuario['matricula']}",
-                                                size=12, color=COR_TEXTO_SECUNDARIO),
-                                        ft.Container(height=20),
-                                        ft.Text(f"Arquivo: carteirinha_{usuario['login']}.png",
-                                                size=10, color=COR_TEXTO_LEVE),
-                                        ft.Container(height=16),
-                                        ft.Row(
+                                        ft.Column(
                                             controls=[
-                                                _btn("Abrir Pasta",
-                                                     ft.icons.FOLDER_OPEN_OUTLINED,
-                                                     abrir_pasta,
-                                                     bgcolor=COR_AZUL_PRINCIPAL,
-                                                     height=38),
-                                                _btn("Imprimir",
-                                                     ft.icons.PRINT_OUTLINED,
-                                                     imprimir,
-                                                     bgcolor="#555e6d",
-                                                     height=38),
+                                                ft.Container(
+                                                    content=ft.Image(src_base64=qr_b64, width=200, height=200, fit=ft.ImageFit.CONTAIN),
+                                                    border=ft.Border(
+                                                        left=ft.BorderSide(1, COR_BORDAS), right=ft.BorderSide(1, COR_BORDAS),
+                                                        top=ft.BorderSide(1, COR_BORDAS), bottom=ft.BorderSide(1, COR_BORDAS),
+                                                    ),
+                                                    border_radius=8, padding=8, bgcolor="white",
+                                                ),
+                                                ft.Container(height=6),
+                                                ft.Text("Aponte a câmera para visualizar", size=10, color=COR_TEXTO_LEVE, text_align=ft.TextAlign.CENTER),
                                             ],
-                                            spacing=8,
+                                            spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                                         ),
-                                        ft.Container(height=8),
-                                        _btn("Nova Busca", ft.icons.REFRESH,
-                                             lambda e: reiniciar(),
-                                             bgcolor=COR_VERDE,
-                                             width=200, height=38),
                                     ],
-                                    spacing=2,
-                                    expand=True,
+                                    alignment=ft.MainAxisAlignment.CENTER,
+                                ),
+                                ft.Container(height=16),
+                                ft.Row(
+                                    controls=[
+                                        _btn("Abrir Pasta", ft.icons.FOLDER_OPEN_OUTLINED, abrir_pasta, bgcolor=COR_AZUL_PRINCIPAL, height=38),
+                                        _btn("Imprimir", ft.icons.PRINT_OUTLINED, imprimir, bgcolor="#555e6d", height=38),
+                                        _btn("Nova Busca", ft.icons.REFRESH, lambda e: reiniciar(), bgcolor=COR_VERDE, height=38),
+                                    ],
+                                    spacing=8, alignment=ft.MainAxisAlignment.CENTER,
                                 ),
                             ],
-                            spacing=0,
-                            vertical_alignment=ft.CrossAxisAlignment.START,
+                            spacing=4, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                         ),
                         padding=ft.padding.symmetric(horizontal=24, vertical=20),
                     ),
                 ],
                 spacing=0,
             )
-            card_carteirinha_container.bgcolor       = "white"
-            card_carteirinha_container.border_radius  = 12
-            card_carteirinha_container.border = ft.Border(
+            card_credencial_container.bgcolor = "white"
+            card_credencial_container.border_radius = 12
+            card_credencial_container.border = ft.Border(
                 left=ft.BorderSide(1, COR_BORDAS), right=ft.BorderSide(1, COR_BORDAS),
                 top=ft.BorderSide(1, COR_BORDAS),  bottom=ft.BorderSide(1, COR_BORDAS),
             )
-            card_carteirinha_container.shadow = ft.BoxShadow(
-                blur_radius=16, spread_radius=0, color="rgba(0,0,0,0.07)")
-            card_carteirinha_container.width   = LARGURA_MAXIMA
-            card_carteirinha_container.visible = True
-            card_foto_container.visible        = False
+            card_credencial_container.shadow = ft.BoxShadow(blur_radius=16, spread_radius=0, color="rgba(0,0,0,0.07)")
+            card_credencial_container.width = LARGURA_MAXIMA
+            card_credencial_container.visible = True
+            card_personaliza_container.visible = False
             page.update()
-            mostrar_sucesso("Carteirinha gerada! Escaneie o QR Code.")
+            mostrar_sucesso("Credencial gerada com sucesso!")
 
         except Exception as ex:
-            mostrar_erro(f"Erro ao gerar carteirinha: {ex}")
+            mostrar_erro(f"Erro ao gerar credencial: {ex}")
 
-    # ── ETAPA 2 — Card seleção de foto ────────────────────────────────────────
-    preview_foto = ft.Image(width=120, height=150, fit=ft.ImageFit.COVER, visible=False)
-    texto_foto   = ft.Text("Nenhuma foto selecionada", size=12, color=COR_TEXTO_LEVE)
+    # ── ETAPA 2 — Card Personalização (Foto + Template) ──
+    preview_foto     = ft.Image(width=120, height=150, fit=ft.ImageFit.COVER, visible=False)
+    texto_foto       = ft.Text("Nenhuma foto selecionada", size=12, color=COR_TEXTO_LEVE)
+    preview_template = ft.Image(width=120, height=80, fit=ft.ImageFit.CONTAIN, visible=False)
+    texto_template   = ft.Text("Fundo padrão do sistema", size=12, color=COR_TEXTO_LEVE)
 
     def on_foto_selecionada(e: ft.FilePickerResultEvent):
         if e.files:
@@ -634,33 +872,37 @@ def main(page: ft.Page):
             texto_foto.value     = e.files[0].name
             page.update()
 
-    file_picker = ft.FilePicker(on_result=on_foto_selecionada)
-    page.overlay.append(file_picker)
+    def on_template_selecionado(e: ft.FilePickerResultEvent):
+        if e.files:
+            _estado['template_path'] = e.files[0].path
+            preview_template.src     = e.files[0].path
+            preview_template.visible = True
+            texto_template.value     = e.files[0].name
+            page.update()
 
-    card_foto_container.content = _card(
-        _titulo_card(ft.icons.PHOTO_CAMERA_OUTLINED, "Foto do Servidor",
-                     "Opcional — JPG ou PNG"),
+    file_picker_foto     = ft.FilePicker(on_result=on_foto_selecionada)
+    file_picker_template = ft.FilePicker(on_result=on_template_selecionado)
+    page.overlay.extend([file_picker_foto, file_picker_template])
+
+    card_personaliza_container.content = _card(
+        _titulo_card(ft.icons.TUNE, "Personalização da Credencial", "Adicione a foto e escolha um layout customizado (opcional)"),
         ft.Column(
             controls=[
+                # Linha da Foto
                 ft.Row(
                     controls=[
-                        # Área de preview
                         ft.Container(
                             content=ft.Stack(
                                 controls=[
                                     ft.Container(
-                                        content=ft.Icon(ft.icons.PERSON_OUTLINED,
-                                                        size=48, color=COR_TEXTO_LEVE),
-                                        alignment=ft.alignment.center,
-                                        width=120, height=150,
-                                        bgcolor=COR_AZUL_CLARO,
-                                        border_radius=8,
+                                        content=ft.Icon(ft.icons.PERSON_OUTLINED, size=48, color=COR_TEXTO_LEVE),
+                                        alignment=ft.alignment.center, width=120, height=150,
+                                        bgcolor=COR_AZUL_CLARO, border_radius=8,
                                     ),
                                     preview_foto,
                                 ],
                             ),
-                            border_radius=8,
-                            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                            border_radius=8, clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
                         ),
                         ft.Container(width=20),
                         ft.Column(
@@ -668,27 +910,62 @@ def main(page: ft.Page):
                                 texto_foto,
                                 ft.Container(height=12),
                                 _btn("Selecionar Foto", ft.icons.UPLOAD_OUTLINED,
-                                     lambda e: file_picker.pick_files(
+                                     lambda e: file_picker_foto.pick_files(
                                          allowed_extensions=["jpg", "jpeg", "png"],
                                          dialog_title="Selecionar foto do servidor",
                                      ),
-                                     bgcolor=COR_AZUL_PRINCIPAL, width=180),
+                                     bgcolor=COR_AZUL_PRINCIPAL, width=220),
                                 ft.Container(height=8),
-                                ft.Text("Sem foto, a carteirinha\nserá gerada com placeholder.",
-                                        size=10, color=COR_TEXTO_LEVE),
+                                ft.Text("Foto recomendada: Vertical (Retrato)", size=10, color=COR_TEXTO_LEVE),
                             ],
                             spacing=0,
                         ),
                     ],
-                    spacing=0,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
-                ft.Container(height=16),
+                
+                ft.Divider(height=40, color=COR_BORDAS),
+                
+                # Linha do Template de Fundo
                 ft.Row(
                     controls=[
-                        _btn("Gerar Carteirinha", ft.icons.CREDIT_CARD_OUTLINED,
-                             gerar_e_exibir_carteirinha,
-                             bgcolor=COR_VERDE, width=200, height=46),
+                        ft.Container(
+                            content=ft.Stack(
+                                controls=[
+                                    ft.Container(
+                                        content=ft.Icon(ft.icons.IMAGE_OUTLINED, size=32, color=COR_TEXTO_LEVE),
+                                        alignment=ft.alignment.center, width=120, height=80,
+                                        bgcolor=COR_AZUL_CLARO, border_radius=8,
+                                    ),
+                                    preview_template,
+                                ],
+                            ),
+                            border_radius=8, clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                        ),
+                        ft.Container(width=20),
+                        ft.Column(
+                            controls=[
+                                texto_template,
+                                ft.Container(height=12),
+                                _btn("Alterar Layout de Fundo", ft.icons.IMAGE_SEARCH,
+                                     lambda e: file_picker_template.pick_files(
+                                         allowed_extensions=["png", "jpg", "jpeg"],
+                                         dialog_title="Selecione a imagem de fundo",
+                                     ),
+                                     bgcolor="#555e6d", width=220),
+                                ft.Container(height=8),
+                                ft.Text("Deixe vazio para usar o fundo padrão.\nProporção ideal: 1012x638", size=10, color=COR_TEXTO_LEVE),
+                            ],
+                            spacing=0,
+                        ),
+                    ],
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+
+                ft.Container(height=24),
+                ft.Row(
+                    controls=[
+                        _btn("Gerar Credencial", ft.icons.CREDIT_CARD_OUTLINED, gerar_e_exibir_credencial, bgcolor=COR_VERDE, width=220, height=46),
                     ],
                     alignment=ft.MainAxisAlignment.CENTER,
                 ),
@@ -697,117 +974,97 @@ def main(page: ft.Page):
         ),
         largura=LARGURA_MAXIMA,
     ).content
-    card_foto_container.bgcolor      = "white"
-    card_foto_container.border_radius = 12
-    card_foto_container.border = ft.Border(
+    card_personaliza_container.bgcolor = "white"
+    card_personaliza_container.border_radius = 12
+    card_personaliza_container.border = ft.Border(
         left=ft.BorderSide(1, COR_BORDAS), right=ft.BorderSide(1, COR_BORDAS),
         top=ft.BorderSide(1, COR_BORDAS),  bottom=ft.BorderSide(1, COR_BORDAS),
     )
-    card_foto_container.shadow = ft.BoxShadow(blur_radius=16, spread_radius=0,
-                                               color="rgba(0,0,0,0.07)")
-    card_foto_container.width  = LARGURA_MAXIMA
+    card_personaliza_container.shadow = ft.BoxShadow(blur_radius=16, spread_radius=0, color="rgba(0,0,0,0.07)")
+    card_personaliza_container.width  = LARGURA_MAXIMA
 
-    # ── ETAPA 1 — Busca e exibição de dados ───────────────────────────────────
+    # ── ETAPA 1 — Busca e exibição de dados ──
     input_login  = ft.TextField(
         label=TEXT_CONFIG.get('search_label', 'Login de Rede'),
         hint_text=TEXT_CONFIG.get('search_hint', 'Digite o sAMAccountName'),
-        width=340, border_color=COR_BORDAS,
-        focused_border_color=COR_AZUL_PRINCIPAL,
+        width=340, border_color=COR_BORDAS, focused_border_color=COR_AZUL_PRINCIPAL,
         label_style=ft.TextStyle(color=COR_TEXTO_SECUNDARIO, size=12),
         text_size=13, prefix_icon=ft.icons.PERSON_SEARCH_OUTLINED,
         border_radius=8, bgcolor="white", filled=True, fill_color="white",
     )
-    progress_ring = ft.ProgressRing(width=20, height=20, stroke_width=2,
-                                    color=COR_AZUL_PRINCIPAL, visible=False)
+    progress_ring = ft.ProgressRing(width=20, height=20, stroke_width=2, color=COR_AZUL_PRINCIPAL, visible=False)
 
     def exibir_dados_usuario(usuario, img_b64):
         _estado['usuario'] = usuario
 
         card_dados_container.content = _card(
-            _titulo_card(ft.icons.VERIFIED_USER_OUTLINED, "Usuário Encontrado",
-                         "Verifique os dados antes de continuar"),
+            _titulo_card(ft.icons.VERIFIED_USER_OUTLINED, "Usuário Encontrado", "Verifique os dados antes de continuar"),
             ft.Column(
                 controls=[
-                    ft.Row(
-                        controls=[
-                            _info_col("NOME COMPLETO", usuario['nome']),
-                        ],
-                    ),
+                    ft.Row(controls=[_info_col("NOME COMPLETO", usuario['nome'])]),
                     ft.Container(height=12),
-                    ft.Row(
-                        controls=[
-                            _info_col("MATRÍCULA", usuario['matricula']),
-                            ft.Container(width=40),
-                            _info_col("LOGIN", usuario['login']),
-                        ],
-                    ),
+                    ft.Row(controls=[
+                        _info_col("MATRÍCULA", usuario['matricula']),
+                        ft.Container(width=40),
+                        _info_col("LOGIN", usuario['login']),
+                    ]),
                     ft.Container(height=12),
-                    ft.Row(
-                        controls=[
-                            _info_col("CARGO", usuario.get('cargo', '—')),
-                            ft.Container(width=40),
-                            _info_col("SECRETARIA", usuario.get('secretaria', '—')),
-                        ],
-                    ),
+                    ft.Row(controls=[_info_col("SECRETARIA", usuario.get('secretaria', '—'))]),
                     ft.Container(height=4),
                     ft.Divider(color=COR_BORDAS),
                     ft.Container(height=4),
-                    # QR Code pequeno + botão continuar
                     ft.Row(
                         controls=[
                             ft.Container(
-                                content=ft.Image(src_base64=img_b64, width=80, height=80,
-                                                 fit=ft.ImageFit.CONTAIN),
+                                content=ft.Image(src_base64=img_b64, width=80, height=80, fit=ft.ImageFit.CONTAIN),
                                 border=ft.Border(
-                                    left=ft.BorderSide(1, COR_BORDAS),
-                                    right=ft.BorderSide(1, COR_BORDAS),
-                                    top=ft.BorderSide(1, COR_BORDAS),
-                                    bottom=ft.BorderSide(1, COR_BORDAS),
+                                    left=ft.BorderSide(1, COR_BORDAS), right=ft.BorderSide(1, COR_BORDAS),
+                                    top=ft.BorderSide(1, COR_BORDAS), bottom=ft.BorderSide(1, COR_BORDAS),
                                 ),
                                 border_radius=6, padding=4,
                             ),
                             ft.Container(width=16),
                             ft.Column(
                                 controls=[
-                                    ft.Text("QR Code gerado com sucesso.",
-                                            size=12, color=COR_TEXTO_SECUNDARIO),
-                                    ft.Text("Próximo passo: adicionar a foto.",
-                                            size=11, color=COR_TEXTO_LEVE),
+                                    ft.Text("QR Code gerado com sucesso.", size=12, color=COR_TEXTO_SECUNDARIO),
+                                    ft.Text("Próximo passo: adicionar imagem/layout.", size=11, color=COR_TEXTO_LEVE),
                                     ft.Container(height=8),
-                                    _btn("Continuar → Adicionar Foto",
-                                         ft.icons.ARROW_FORWARD,
-                                         lambda e: avancar_para_foto(),
-                                         bgcolor=COR_VERDE, width=240),
+                                    _btn("Continuar → Personalizar", ft.icons.ARROW_FORWARD, lambda e: avancar_para_personalizacao(), bgcolor=COR_VERDE, width=240),
                                 ],
                                 spacing=2,
                             ),
                         ],
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        spacing=0,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=0,
                     ),
                 ],
                 spacing=0,
             ),
             largura=LARGURA_MAXIMA,
         ).content
-        card_dados_container.bgcolor      = "white"
+        card_dados_container.bgcolor = "white"
         card_dados_container.border_radius = 12
         card_dados_container.border = ft.Border(
             left=ft.BorderSide(1, COR_BORDAS), right=ft.BorderSide(1, COR_BORDAS),
             top=ft.BorderSide(1, COR_BORDAS),  bottom=ft.BorderSide(1, COR_BORDAS),
         )
-        card_dados_container.shadow = ft.BoxShadow(blur_radius=16, spread_radius=0,
-                                                    color="rgba(0,0,0,0.07)")
-        card_dados_container.width   = LARGURA_MAXIMA
+        card_dados_container.shadow = ft.BoxShadow(blur_radius=16, spread_radius=0, color="rgba(0,0,0,0.07)")
+        card_dados_container.width = LARGURA_MAXIMA
         card_dados_container.visible = True
+        card_personaliza_container.visible = False
+        page.update()
 
-    def avancar_para_foto():
-        card_foto_container.visible        = True
-        card_carteirinha_container.visible = False
+    def avancar_para_personalizacao():
+        card_personaliza_container.visible = True
+        card_credencial_container.visible  = False
+        # Limpar seleções antigas ao avançar (opcional)
         _estado['foto_path'] = None
-        preview_foto.src     = ""
+        _estado['template_path'] = None
+        preview_foto.src = ""
         preview_foto.visible = False
-        texto_foto.value     = "Nenhuma foto selecionada"
+        texto_foto.value = "Nenhuma foto selecionada"
+        preview_template.src = ""
+        preview_template.visible = False
+        texto_template.value = "Fundo padrão do sistema"
         page.update()
 
     def buscar_usuario(e):
@@ -817,16 +1074,17 @@ def main(page: ft.Page):
         progress_ring.visible = True
         btn_buscar.disabled   = True
         card_dados_container.visible       = False
-        card_foto_container.visible        = False
-        card_carteirinha_container.visible = False
+        card_personaliza_container.visible = False
+        card_credencial_container.visible  = False
         page.update()
         try:
             usuario, erro = ldap_manager.buscar_usuario(input_login.value.strip())
             if erro:
                 mostrar_erro(erro)
                 return
-            # QR Code temporário (URL real será gerada após montar a carteirinha)
-            url_temp = url_carteirinha(usuario['login'])
+            dados_temp = f"{usuario['nome']}|{usuario['matricula']}"
+            payload_temp, _ = CriptografiaAES.criptografar(dados_temp)
+            url_temp = BASE_URL + (payload_temp or 'preview')
             qr_pil, img_b64, erro_q = GeradorQRCode.gerar_url(url_temp)
             if erro_q:
                 mostrar_erro(erro_q)
@@ -844,9 +1102,9 @@ def main(page: ft.Page):
     def reiniciar():
         input_login.value                  = ""
         card_dados_container.visible       = False
-        card_foto_container.visible        = False
-        card_carteirinha_container.visible = False
-        _estado.update({'usuario': None, 'qr_pil': None, 'foto_path': None})
+        card_personaliza_container.visible = False
+        card_credencial_container.visible  = False
+        _estado.update({'usuario': None, 'qr_pil': None, 'foto_path': None, 'template_path': None})
         page.update()
 
     btn_buscar = ft.ElevatedButton(
@@ -854,12 +1112,9 @@ def main(page: ft.Page):
             controls=[
                 ft.Icon(ft.icons.SEARCH, color="white", size=16),
                 ft.Container(width=6),
-                ft.Text(TEXT_CONFIG.get('search_button', 'Buscar'), color="white", size=13,
-                        weight=ft.FontWeight.W_500),
+                ft.Text(TEXT_CONFIG.get('search_button', 'Buscar'), color="white", size=13, weight=ft.FontWeight.W_500),
             ],
-            spacing=0,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            tight=True,
+            spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER, tight=True,
         ),
         on_click=buscar_usuario,
         bgcolor=COR_AZUL_PRINCIPAL,
@@ -871,17 +1126,14 @@ def main(page: ft.Page):
         content=ft.Column(
             controls=[
                 ft.Container(
-                    content=_titulo_card(ft.icons.MANAGE_SEARCH, "Buscar Usuário",
-                                         "Consulta via Active Directory"),
+                    content=_titulo_card(ft.icons.MANAGE_SEARCH, "Buscar Usuário", "Consulta via Active Directory"),
                     padding=ft.padding.only(left=24, right=24, top=18, bottom=14),
                 ),
                 ft.Divider(height=1, color=COR_BORDAS, leading_indent=24, trailing_indent=24),
                 ft.Container(
                     content=ft.Row(
                         controls=[input_login, progress_ring, btn_buscar],
-                        alignment=ft.MainAxisAlignment.CENTER,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        spacing=12,
+                        alignment=ft.MainAxisAlignment.CENTER, vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=12,
                     ),
                     padding=ft.padding.symmetric(horizontal=24, vertical=22),
                 ),
@@ -896,8 +1148,7 @@ def main(page: ft.Page):
         shadow=ft.BoxShadow(blur_radius=16, spread_radius=0, color="rgba(0,0,0,0.07)"),
     )
 
-    # ── Rodapé ────────────────────────────────────────────────────────────────
-    # Barra tricolor (substitui a borda laranja — fica no topo do rodapé)
+    # ── Rodapé ──
     barra_rodape = ft.Row(
         controls=[
             ft.Container(expand=True, height=4, bgcolor=COR_AZUL_PRINCIPAL),
@@ -912,71 +1163,40 @@ def main(page: ft.Page):
             controls=[
                 barra_rodape,
                 ft.Container(height=8),
-                ft.Text(
-                    "Prefeitura Municipal de Santa Luzia - MG  |  www.santaluzia.mg.gov.br  |  Gerador de Identificação",
-                    size=11,
-                    color="white",
-                    text_align=ft.TextAlign.CENTER,
-                ),
+                ft.Text("Prefeitura Municipal de Santa Luzia - MG  |  www.santaluzia.mg.gov.br  |  Gerador de Identificação", size=11, color="white", text_align=ft.TextAlign.CENTER),
                 ft.Container(height=3),
                 ft.Row(
                     controls=[
-                        ft.Image(
-                            src="assets/favicon.ico",
-                            height=22,
-                            fit=ft.ImageFit.CONTAIN,
-                        ),
+                        ft.Image(src="assets/favicon.ico", height=22, fit=ft.ImageFit.CONTAIN),
                         ft.Container(width=8),
-                        ft.Text(
-                            "Desenvolvido pela Secretaria Municipal de Planejamento, Ciência, Tecnologia e Inovação",
-                            size=11,
-                            weight=ft.FontWeight.BOLD,
-                            color="white",
-                        ),
+                        ft.Text("Desenvolvido pela Secretaria Municipal de Planejamento, Ciência, Tecnologia e Inovação", size=11, weight=ft.FontWeight.BOLD, color="white"),
                     ],
-                    alignment=ft.MainAxisAlignment.CENTER,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    spacing=0,
+                    alignment=ft.MainAxisAlignment.CENTER, vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=0,
                 ),
                 ft.Container(height=8),
             ],
-            spacing=0,
-            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
         ),
-        bgcolor=COR_AZUL_RODAPE,
-        padding=ft.padding.symmetric(horizontal=20, vertical=0),
+        bgcolor=COR_AZUL_RODAPE, padding=ft.padding.symmetric(horizontal=20, vertical=0),
     )
 
-    # ── Layout ────────────────────────────────────────────────────────────────
-    # Layout: page.scroll cuida do scroll geral
-    # Rodapé via overlay (position fixed) — sempre visível na base
+    # ── Layout ──
     area_central = ft.Column(
         controls=[
             card_busca,
             ft.Container(height=14),
             card_dados_container,
             ft.Container(height=14),
-            card_foto_container,
+            card_personaliza_container,
             ft.Container(height=14),
-            card_carteirinha_container,
+            card_credencial_container,
         ],
-        spacing=0,
-        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+        spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
     )
 
     FOOTER_HEIGHT = 68
-
-    # Rodapé no overlay — sempre fixo na base, não scrolla
     page.overlay.append(
-        ft.Container(
-            content=rodape.content,
-            bgcolor=COR_AZUL_RODAPE,
-            padding=ft.padding.symmetric(horizontal=20, vertical=0),
-            bottom=0,
-            left=0,
-            right=0,
-            height=FOOTER_HEIGHT,
-        )
+        ft.Container(content=rodape.content, bgcolor=COR_AZUL_RODAPE, padding=ft.padding.symmetric(horizontal=20, vertical=0), bottom=0, left=0, right=0, height=FOOTER_HEIGHT)
     )
 
     page.scroll = ft.ScrollMode.AUTO
@@ -984,12 +1204,9 @@ def main(page: ft.Page):
     page.add(header)
     page.add(
         ft.Container(
-            content=area_central,
-            padding=ft.padding.only(left=20, right=20, top=24, bottom=FOOTER_HEIGHT+16),
-            alignment=ft.alignment.top_center,
+            content=area_central, padding=ft.padding.only(left=20, right=20, top=24, bottom=FOOTER_HEIGHT+16), alignment=ft.alignment.top_center,
         )
     )
-
 
 if __name__ == "__main__":
     ft.app(target=main)
