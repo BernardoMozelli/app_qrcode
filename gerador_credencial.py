@@ -341,6 +341,8 @@ def credencial_para_base64(card: Image.Image) -> str:
 
 def salvar_credencial(card: Image.Image, login: str, diretorio: str = "credencials") -> str:
     Path(diretorio).mkdir(exist_ok=True)
-    caminho = str(Path(diretorio) / f"credencial_{login}.png")
-    card.save(caminho, format="PNG", dpi=(300, 300))
+    caminho = str(Path(diretorio) / f"credencial_{login}.pdf")
+    # Converte RGB para garantir compatibilidade com PDF
+    card_rgb = card.convert("RGB")
+    card_rgb.save(caminho, format="PDF", resolution=300)
     return caminho

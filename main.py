@@ -280,8 +280,8 @@ def credencial_para_base64(card: Image.Image) -> str:
 
 def salvar_credencial(card: Image.Image, login: str, diretorio: str = "credencials") -> str:
     Path(diretorio).mkdir(exist_ok=True)
-    caminho = str(Path(diretorio) / f"credencial_{login}.png")
-    card.save(caminho, format="PNG", dpi=(300, 300))
+    caminho = str(Path(diretorio) / f"credencial_{login}.pdf")
+    card.convert("RGB").save(caminho, format="PDF", resolution=300)
     return caminho
 
 
@@ -419,7 +419,7 @@ def iniciar_servidor_http():
 
 def url_credencial(login: str) -> str:
     ip = _get_ip_local()
-    return f"http://{ip}:{SERVIDOR_PORT}/credencial_{login}.png"
+    return f"http://{ip}:{SERVIDOR_PORT}/credencial_{login}.pdf"
 
 
 # ==================== CLASSES ====================
@@ -754,9 +754,9 @@ def main(page: ft.Page):
             )
 
             caminho = salvar_credencial(card_img, usuario['login'])
-            qr_path = str(Path("credencials") / f"qr_{usuario['login']}.png")
+            qr_path = str(Path("credencials") / f"qr_{usuario['login']}.pdf")
             try:
-                qr_pil.save(qr_path)
+                qr_pil.convert("RGB").save(qr_path, format="PDF", resolution=300)
             except Exception as ex:
                 print(f"Aviso: nao foi possivel salvar QR Code: {ex}")
 
@@ -766,7 +766,7 @@ def main(page: ft.Page):
 
             def imprimir(e):
                 import subprocess
-                qr_path_imp = str(Path("credencials") / f"qr_{usuario['login']}.png")
+                qr_path_imp = str(Path("credencials") / f"qr_{usuario['login']}.pdf")
                 if not Path(qr_path_imp).exists():
                     mostrar_erro("QR Code não encontrado. Gere a credencial primeiro.")
                     return
@@ -803,7 +803,7 @@ def main(page: ft.Page):
                             controls=[
                                 ft.Text(usuario['nome'], size=16, weight=ft.FontWeight.BOLD, color=COR_TEXTO_PRINCIPAL),
                                 ft.Text(f"Matrícula: {usuario['matricula']}", size=12, color=COR_TEXTO_SECUNDARIO),
-                                ft.Text(f"Arquivo: credencial_{usuario['login']}.png", size=10, color=COR_TEXTO_LEVE),
+                                ft.Text(f"Arquivo: credencial_{usuario['login']}.pdf", size=10, color=COR_TEXTO_LEVE),
                                 ft.Container(height=16),
                                 ft.Row(
                                     controls=[
@@ -884,6 +884,114 @@ def main(page: ft.Page):
     file_picker_template = ft.FilePicker(on_result=on_template_selecionado)
     page.overlay.extend([file_picker_foto, file_picker_template])
 
+    # ── Dropdown de Layouts pré-definidos ──
+    LAYOUTS_DIR = Path(__file__).parent / "assets" / "layouts"
+    _layouts_disponiveis = sorted(
+        [
+            f.name for f in LAYOUTS_DIR.iterdir()
+            if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg")
+        ]
+        if LAYOUTS_DIR.exists() else []
+    )
+
+    CONFIG_LAYOUT_PATH = Path(__file__).parent / "config_layout.json"
+
+    def _ler_layout_padrao() -> str:
+        try:
+            import json
+            if CONFIG_LAYOUT_PATH.exists():
+                data = json.loads(CONFIG_LAYOUT_PATH.read_text(encoding="utf-8"))
+                return data.get("layout_padrao", "")
+        except Exception:
+            pass
+        return ""
+
+    def _salvar_layout_padrao(nome: str):
+        import json
+        CONFIG_LAYOUT_PATH.write_text(
+            json.dumps({"layout_padrao": nome}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    _opcoes_dropdown = [
+        ft.dropdown.Option(key="__padrao__", text="Fundo padrão do sistema"),
+    ] + [
+        ft.dropdown.Option(key=nome, text=nome)
+        for nome in _layouts_disponiveis
+    ]
+
+    def on_layout_dropdown_changed(e):
+        selecionado = dropdown_layouts.value
+        if selecionado and selecionado != "__padrao__":
+            caminho = str(LAYOUTS_DIR / selecionado)
+            if Path(caminho).exists():
+                _estado['template_path'] = caminho
+                preview_template.src     = caminho
+                preview_template.visible = True
+                texto_template.value     = selecionado
+            else:
+                _estado['template_path'] = None
+                preview_template.src     = ""
+                preview_template.visible = False
+                texto_template.value     = f"Arquivo '{selecionado}' não encontrado em assets/layouts/"
+        else:
+            _estado['template_path'] = None
+            preview_template.src     = ""
+            preview_template.visible = False
+            texto_template.value     = "Fundo padrão do sistema"
+        page.update()
+
+    _layout_padrao_salvo = _ler_layout_padrao()
+    _valor_inicial = _layout_padrao_salvo if _layout_padrao_salvo in _layouts_disponiveis else "__padrao__"
+
+    # Aplica o layout padrão no estado e nos widgets ao iniciar
+    if _valor_inicial:
+        _caminho_inicial = str(LAYOUTS_DIR / _valor_inicial)
+        if Path(_caminho_inicial).exists():
+            _estado['template_path'] = _caminho_inicial
+            preview_template.src     = _caminho_inicial
+            preview_template.visible = True
+            texto_template.value     = _valor_inicial
+
+    def _label_status_padrao(nome: str) -> str:
+        if not nome:
+            return "Padrão atual: Fundo padrão do sistema"
+        return f"Padrão atual: {nome}"
+
+    texto_layout_padrao_status = ft.Text(
+        _label_status_padrao(_valor_inicial),
+        size=10,
+        color=COR_TEXTO_LEVE,
+        italic=True,
+    )
+
+    def _on_definir_padrao():
+        selecionado = dropdown_layouts.value or "__padrao__"
+        # Salvar "" para o fundo padrão do sistema, nome do arquivo para os demais
+        valor_salvar = "" if selecionado == "__padrao__" else selecionado
+        try:
+            _salvar_layout_padrao(valor_salvar)
+            texto_layout_padrao_status.value = _label_status_padrao(valor_salvar)
+            label = valor_salvar if valor_salvar else "Fundo padrão do sistema"
+            mostrar_sucesso(f"Layout padrão definido: {label}")
+        except Exception as ex:
+            mostrar_erro(f"Erro ao salvar padrão: {ex}")
+        page.update()
+
+    dropdown_layouts = ft.Dropdown(
+        options=_opcoes_dropdown,
+        value=_valor_inicial,
+        on_change=on_layout_dropdown_changed,
+        width=280,
+        bgcolor="white",
+        filled=True,
+        border_radius=8,
+        border_color=COR_BORDAS,
+        focused_border_color=COR_AZUL_PRINCIPAL,
+        text_size=13,
+        label_style=ft.TextStyle(color=COR_TEXTO_SECUNDARIO, size=12),
+    )
+
     card_personaliza_container.content = _card(
         _titulo_card(ft.icons.TUNE, "Personalização da Credencial", "Adicione a foto e escolha um layout customizado (opcional)"),
         ft.Column(
@@ -925,8 +1033,8 @@ def main(page: ft.Page):
                 ),
                 
                 ft.Divider(height=40, color=COR_BORDAS),
-                
-                # Linha do Template de Fundo
+
+                # Linha do Template de Fundo (upload manual)
                 ft.Row(
                     controls=[
                         ft.Container(
@@ -960,6 +1068,48 @@ def main(page: ft.Page):
                         ),
                     ],
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+
+                ft.Divider(height=40, color=COR_BORDAS),
+
+                # ── Seletor de Layout (Dropdown) ──
+                ft.Column(
+                    controls=[
+                        ft.Text(
+                            "Modelo da Credencial",
+                            size=13,
+                            weight=ft.FontWeight.W_600,
+                            color=COR_TEXTO_PRINCIPAL,
+                        ),
+                        ft.Container(height=12),  # Espaçamento entre título e dropdown
+                        ft.Row(
+                            controls=[
+                                dropdown_layouts,
+                                ft.Container(width=10),
+                                ft.ElevatedButton(
+                                    content=ft.Row(
+                                        controls=[
+                                            ft.Icon(ft.icons.BOOKMARK_OUTLINED, color="white", size=14),
+                                            ft.Container(width=5),
+                                            ft.Text("Definir Padrão", color="white", size=12, weight=ft.FontWeight.W_500),
+                                        ],
+                                        spacing=0,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                        tight=True,
+                                    ),
+                                    on_click=lambda e: _on_definir_padrao(),
+                                    bgcolor=COR_AZUL_PRINCIPAL,
+                                    style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), elevation=0),
+                                    height=42,
+                                ),
+                            ],
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=0,
+                        ),
+                        ft.Container(height=6),
+                        texto_layout_padrao_status,
+                    ],
+                    spacing=0,
                 ),
 
                 ft.Container(height=24),
@@ -1056,15 +1206,32 @@ def main(page: ft.Page):
     def avancar_para_personalizacao():
         card_personaliza_container.visible = True
         card_credencial_container.visible  = False
-        # Limpar seleções antigas ao avançar (opcional)
+        # Resetar foto mas preservar o layout padrão salvo
         _estado['foto_path'] = None
-        _estado['template_path'] = None
         preview_foto.src = ""
         preview_foto.visible = False
         texto_foto.value = "Nenhuma foto selecionada"
-        preview_template.src = ""
-        preview_template.visible = False
-        texto_template.value = "Fundo padrão do sistema"
+        # Restaurar layout padrão salvo
+        _padrao = _ler_layout_padrao()
+        _padrao_val = _padrao if _padrao in _layouts_disponiveis else ""
+        dropdown_layouts.value = _padrao_val if _padrao_val else "__padrao__" 
+        if _padrao_val:
+            _c = str(LAYOUTS_DIR / _padrao_val)
+            if Path(_c).exists():
+                _estado['template_path'] = _c
+                preview_template.src     = _c
+                preview_template.visible = True
+                texto_template.value     = _padrao_val
+            else:
+                _estado['template_path'] = None
+                preview_template.src     = ""
+                preview_template.visible = False
+                texto_template.value     = "Fundo padrão do sistema"
+        else:
+            _estado['template_path'] = None
+            preview_template.src     = ""
+            preview_template.visible = False
+            texto_template.value     = "Fundo padrão do sistema"
         page.update()
 
     def buscar_usuario(e):
@@ -1104,7 +1271,11 @@ def main(page: ft.Page):
         card_dados_container.visible       = False
         card_personaliza_container.visible = False
         card_credencial_container.visible  = False
-        _estado.update({'usuario': None, 'qr_pil': None, 'foto_path': None, 'template_path': None})
+        # Restaurar template_path com o padrão salvo
+        _padrao_r = _ler_layout_padrao()
+        _padrao_r_val = _padrao_r if _padrao_r in _layouts_disponiveis else ""
+        _template_reset = str(LAYOUTS_DIR / _padrao_r_val) if _padrao_r_val and Path(str(LAYOUTS_DIR / _padrao_r_val)).exists() else None
+        _estado.update({'usuario': None, 'qr_pil': None, 'foto_path': None, 'template_path': _template_reset})
         page.update()
 
     btn_buscar = ft.ElevatedButton(
