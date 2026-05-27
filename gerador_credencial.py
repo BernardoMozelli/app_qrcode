@@ -1,10 +1,16 @@
 """
 Gerador de Credencial — Prefeitura de Santa Lúzia
 Suporte a Layout Dinâmico (Upload de PNG) ou Design Padrão via código.
+
+CORREÇÕES PARA EXE:
+- Suporte a caminhos no PyInstaller (sys._MEIPASS)
+- Suporte a fontes do Windows
+- Caminhos absolutos para credenciais
 """
 
 import io
 import os
+import sys
 import base64
 import numpy as np
 from pathlib import Path
@@ -21,18 +27,78 @@ CINZA_LINHA = (220, 225, 232)
 CINZA_LABEL = (150, 160, 175)
 PRETO_NOME  = ( 25,  30,  45)
 
-LOGO_PNG = Path(__file__).parent / "assets" / "logo.png"
+
+# ── FUNÇÕES AUXILIARES PARA COMPATIBILIDADE COM EXE ──
+
+def _get_base_dir():
+    """Retorna o diretório base (onde está o .exe ou o script)"""
+    if getattr(sys, 'frozen', False):
+        # Executando como .exe (PyInstaller)
+        return Path(sys.executable).parent
+    else:
+        # Executando como script Python
+        return Path(__file__).parent
+
+
+def _get_assets_dir():
+    """Retorna o diretório de assets (funciona em .py e .exe)"""
+    if getattr(sys, 'frozen', False):
+        # Executando como .exe (PyInstaller)
+        # sys._MEIPASS é o diretório temporário onde PyInstaller extrai os arquivos
+        base_dir = Path(sys._MEIPASS)
+    else:
+        # Executando como script Python
+        base_dir = Path(__file__).parent
+    return base_dir / "assets"
+
+
+ASSETS_DIR = _get_assets_dir()
+LOGO_PNG = ASSETS_DIR / "logo.png"
 
 
 def _fnt(tam, bold=False):
-    for p in [
-        f"/usr/share/fonts/truetype/dejavu/DejaVuSans{'-Bold' if bold else ''}.ttf",
-        f"/usr/share/fonts/truetype/liberation/LiberationSans-{'Bold' if bold else 'Regular'}.ttf",
-    ]:
-        if os.path.exists(p):
-            return ImageFont.truetype(p, tam)
-    return ImageFont.load_default()
+    """
+    Carrega fonte TrueType com fallback para Windows, Linux e macOS.
+    Garante que o texto seja renderizado com qualidade em qualquer SO.
+    """
     
+    # Caminhos por sistema operacional
+    font_paths = []
+    
+    if sys.platform == "win32":
+        # Windows — procura por fontes comuns
+        font_names = ['arial', 'calibri', 'segoeui', 'arial']
+        for name in font_names:
+            if bold:
+                font_paths.append(f"C:\\Windows\\Fonts\\{name}bd.ttf")
+            else:
+                font_paths.append(f"C:\\Windows\\Fonts\\{name}.ttf")
+    elif sys.platform == "darwin":
+        # macOS
+        font_paths = [
+            f"/Library/Fonts/Arial{' Bold' if bold else ''}.ttf",
+            f"/System/Library/Fonts/Helvetica.ttc",
+            "/Library/Fonts/Arial.ttf",
+        ]
+    else:
+        # Linux
+        font_paths = [
+            f"/usr/share/fonts/truetype/dejavu/DejaVuSans{'-Bold' if bold else ''}.ttf",
+            f"/usr/share/fonts/truetype/liberation/LiberationSans-{'Bold' if bold else 'Regular'}.ttf",
+            f"/usr/share/fonts/truetype/ubuntu/Ubuntu{'-B' if bold else ''}.ttf",
+        ]
+    
+    # Tentar carregar a primeira fonte disponível
+    for p in font_paths:
+        if os.path.exists(p):
+            try:
+                return ImageFont.truetype(p, tam)
+            except Exception:
+                continue
+    
+    # Fallback: fonte padrão (não ideal, mas funciona)
+    # Nota: em produção, isso não deve acontecer se as fontes estiverem instaladas
+    return ImageFont.load_default()
 
 
 def _centralizar(draw, texto, y, f, cor, x0=0, x1=W):
@@ -208,9 +274,9 @@ def gerar_credencial(
         GAP    = 8
         txt_y  = FOOTER_Y + BARRA_H + 20
 
-        logo_ico_path = Path(__file__).parent / "assets" / "favicon.ico"
+        logo_ico_path = ASSETS_DIR / "favicon.ico"
         if not logo_ico_path.exists():
-            logo_ico_path = Path(__file__).parent / "favicon.ico"
+            logo_ico_path = _get_base_dir() / "favicon.ico"
 
         if logo_ico_path.exists():
             try:
@@ -340,9 +406,21 @@ def credencial_para_base64(card: Image.Image) -> str:
 
 
 def salvar_credencial(card: Image.Image, login: str, diretorio: str = "credencials") -> str:
-    Path(diretorio).mkdir(exist_ok=True)
-    caminho = str(Path(diretorio) / f"credencial_{login}.pdf")
+    """
+    Salva a credencial em PDF com resolução 300 DPI.
+    
+    CORREÇÃO PARA EXE:
+    - Usa o diretório base (onde está o .exe ou o script)
+    - Garante que o arquivo é salvo no local correto
+    """
+    base_dir = _get_base_dir()
+    cred_dir = base_dir / diretorio
+    cred_dir.mkdir(exist_ok=True)
+    
+    caminho = str(cred_dir / f"credencial_{login}.pdf")
+    
     # Converte RGB para garantir compatibilidade com PDF
     card_rgb = card.convert("RGB")
     card_rgb.save(caminho, format="PDF", resolution=300)
+    
     return caminho

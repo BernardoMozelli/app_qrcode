@@ -350,9 +350,8 @@ QRCODE_VERSION          = config.get('qrcode.version', 1)
 QRCODE_ERROR_CORRECTION = config.get('qrcode.error_correction', 'L')
 QRCODE_BOX_SIZE         = config.get('qrcode.box_size', 10)
 QRCODE_BORDER           = config.get('qrcode.border', 4)
-QRCODES_DIR             = Path(config.get('qrcode.save_directory', 'qrcodes_salvos'))
 
-APP_TITLE     = config.get('app.title', 'Sistema de Identificação - Santa Lúzia')
+APP_TITLE     = config.get('app.title', 'Gerador de Credencial | Santa Luzia-MG')
 WINDOW_WIDTH  = config.get('app.window_width', 1200)
 WINDOW_HEIGHT = config.get('app.window_height', 900)
 
@@ -377,8 +376,8 @@ FOOTER_LOGO_HEIGHT= config.get('layout.footer_logo_height', 24)
 TEXT_CONFIG = config.get_section('text')
 MESSAGES    = config.get_section('messages')
 
-QRCODES_DIR.mkdir(exist_ok=True)
 Path("credencials").mkdir(exist_ok=True)
+Path("qrcodes").mkdir(exist_ok=True)
 
 SERVIDOR_PORT = config.get('app.servidor_port', 8765)
 
@@ -625,13 +624,14 @@ def _info_col(label, valor):
 # ==================== MAIN ====================
 
 def main(page: ft.Page):
-    page.title      = APP_TITLE
-    page.window_width  = WINDOW_WIDTH
-    page.window_height = WINDOW_HEIGHT
-    page.bgcolor    = COR_FUNDO
-    page.theme_mode = ft.ThemeMode.LIGHT
-    page.scroll     = ft.ScrollMode.AUTO
-    page.padding    = 0
+    page.title         = APP_TITLE
+    page.window.width  = WINDOW_WIDTH
+    page.window.height = WINDOW_HEIGHT
+    page.bgcolor       = COR_FUNDO
+    page.theme_mode    = ft.ThemeMode.LIGHT
+    page.scroll        = ft.ScrollMode.AUTO
+    page.padding       = 0
+
 
     ldap_manager = LDAPManager()
     iniciar_servidor_http()
@@ -754,42 +754,51 @@ def main(page: ft.Page):
             )
 
             caminho = salvar_credencial(card_img, usuario['login'])
-            qr_path = str(Path("credencials") / f"qr_{usuario['login']}.pdf")
+            qr_path = str(Path("qrcodes") / f"qr_{usuario['login']}.png")
             try:
-                qr_pil.convert("RGB").save(qr_path, format="PDF", resolution=300)
+                qr_pil.convert("RGB").save(qr_path, format="PNG", resolution=300)
             except Exception as ex:
                 print(f"Aviso: nao foi possivel salvar QR Code: {ex}")
 
             def abrir_pasta(e):
-                import subprocess
-                subprocess.Popen(['xdg-open', str(Path(caminho).parent)])
-
+                pasta = str(Path(caminho).parent.resolve())
+                try:
+                    if sys.platform == 'win32':
+                        os.startfile(pasta)
+                    elif sys.platform == 'darwin':
+                        import subprocess
+                        subprocess.Popen(['open', pasta])
+                    else:
+                        import subprocess
+                        subprocess.Popen(['xdg-open', pasta])
+                except Exception as ex:
+                    mostrar_erro(f"Erro ao abrir pasta: {ex}")
+            
             def imprimir(e):
-                import subprocess
-                qr_path_imp = str(Path("credencials") / f"qr_{usuario['login']}.pdf")
-                if not Path(qr_path_imp).exists():
-                    mostrar_erro("QR Code não encontrado. Gere a credencial primeiro.")
+                carteira_path = Path("credencials") / f"credencial_{usuario['login']}.pdf"
+                if not carteira_path.exists():
+                    mostrar_erro("Carteirinha nao encontrada. Tente gerar novamente.")
                     return
-
-                if sys.platform == 'win32':
-                    import ctypes
-                    try:
-                        ctypes.windll.shell32.ShellExecuteW(None, "printto", qr_path_imp, None, None, 0)
-                    except Exception:
-                        os.startfile(qr_path_imp, "print")
-                    mostrar_sucesso("Diálogo de impressão aberto!")
-                else:
-                    aberto = False
-                    for cmd in [['gtklp', qr_path_imp], ['xdg-open', qr_path_imp], ['eog', qr_path_imp]]:
+                try:
+                    carteira_abs = str(carteira_path.resolve())
+                    if sys.platform == 'win32':
+                        # Windows: abre com aplicativo padrão e imprime
+                        import subprocess
+                        subprocess.Popen(['start', '', carteira_abs], shell=True)
+                        mostrar_sucesso("Arquivo aberto para impressao!")
+                    elif sys.platform == 'darwin':
+                        import subprocess
+                        subprocess.Popen(['open', carteira_abs])
+                        mostrar_sucesso("Arquivo aberto no Preview.")
+                    else:
+                        import subprocess
                         try:
-                            subprocess.Popen(cmd, stderr=subprocess.DEVNULL)
-                            aberto = True
-                            mostrar_sucesso("Arquivo aberto — use Arquivo → Imprimir.")
-                            break
-                        except FileNotFoundError:
-                            continue
-                    if not aberto:
-                        mostrar_erro("Abra manualmente: " + qr_path_imp)
+                            subprocess.Popen(['xdg-open', carteira_abs])
+                            mostrar_sucesso("Arquivo aberto para impressao.")
+                        except Exception:
+                            mostrar_erro(f"Abra manualmente: {carteira_abs}")
+                except Exception as ex:
+                    mostrar_erro(f"Erro ao imprimir: {ex}")
 
             card_credencial_container.content = ft.Column(
                 controls=[
@@ -1174,15 +1183,31 @@ def main(page: ft.Page):
                                 border_radius=6, padding=4,
                             ),
                             ft.Container(width=16),
-                            ft.Column(
-                                controls=[
-                                    ft.Text("QR Code gerado com sucesso.", size=12, color=COR_TEXTO_SECUNDARIO),
-                                    ft.Text("Próximo passo: adicionar imagem/layout.", size=11, color=COR_TEXTO_LEVE),
-                                    ft.Container(height=8),
-                                    _btn("Continuar → Personalizar", ft.icons.ARROW_FORWARD, lambda e: avancar_para_personalizacao(), bgcolor=COR_VERDE, width=240),
-                                ],
-                                spacing=2,
+                                    ft.Column(
+                                        controls=[
+                                            ft.Text("QR Code gerado com sucesso.", size=12, color=COR_TEXTO_SECUNDARIO),
+                                            ft.Text("Próximo passo: adicionar imagem/layout.", size=11, color=COR_TEXTO_LEVE),
+                                            ft.Container(height=8),
+                                            ft.Container(
+                                                content=ft.ElevatedButton(
+                                                    content=ft.Row(
+                                                        controls=[
+                                                            ft.Icon(ft.icons.ARROW_FORWARD, color="white", size=15),
+                                                            ft.Container(width=6),
+                                                            ft.Text("Continuar → Personalizar", color="white", size=13, weight=ft.FontWeight.W_500),
+                                                        ],
+                                                        spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER, tight=True,
+                                                    ),
+                                                    on_click=lambda e: avancar_para_personalizacao(),
+                                                    bgcolor=COR_VERDE,
+                                                    style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), elevation=0),
+                                                    height=42,
+                                                    width=240,
+                                                ),
                             ),
+                                        ],
+                                        spacing=2,
+                                    ),
                         ],
                         vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=0,
                     ),
@@ -1202,6 +1227,12 @@ def main(page: ft.Page):
         card_dados_container.visible = True
         card_personaliza_container.visible = False
         page.update()
+        
+        # Scroll para o botão Continuar
+        try:
+            page.scroll_to(offset=0.3, duration=300)
+        except Exception:
+            pass
 
     def avancar_para_personalizacao():
         card_personaliza_container.visible = True
@@ -1380,4 +1411,7 @@ def main(page: ft.Page):
     )
 
 if __name__ == "__main__":
-    ft.app(target=main)
+    ft.app(
+        target=main,
+        assets_dir="assets",
+    )

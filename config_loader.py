@@ -21,6 +21,7 @@ Ao iniciar, o loader:
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -48,7 +49,15 @@ class ConfigLoader:
         if self._initialized:
             return
         self._initialized = True
-        self._base_dir = Path(__file__).parent
+        
+        # --- CORREÇÃO DO CAMINHO PARA PYINSTALLER ---
+        if getattr(sys, 'frozen', False):
+            # Se estiver rodando como executável (.exe), usa a pasta onde o .exe está
+            self._base_dir = Path(sys.executable).parent
+        else:
+            # Se estiver rodando como script normal (.py), usa a pasta do script
+            self._base_dir = Path(__file__).parent
+            
         self._json_path = self._base_dir / "config.json"
         self._env_path  = self._base_dir / ".env"
         self._config: Dict[str, Any] = {}
